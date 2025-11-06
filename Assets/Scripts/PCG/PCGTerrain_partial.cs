@@ -1,4 +1,4 @@
-﻿#if UNITY_EDITOR
+﻿//#if UNITY_EDITOR
 
 using System.Collections;
 using System.Collections.Generic;
@@ -478,4 +478,4 @@ public partial class PCGTerrain
 }
 
 
-#endif
+//#endif

@@ -1,7 +1,7 @@
 ﻿// #define USE_OPENCV
 
 
-#if UNITY_EDITOR
+//#if UNITY_EDITOR
 
 
 using System.Collections;
@@ -87,6 +87,8 @@ public partial class PCGTerrain : MonoBehaviour
         float perlinScalar,
         // This is the maximum value that will be returned. Multiply by the remapped noise value [0,1] to get a value [0,maxVal]
         float maxVal,
+        // Take absolute value instead of remapping [-1, 1] to [0, 1]
+        bool useAbsVal,
         // Optionally use a mapping curve
         bool useMappingCurve,
         // If the mapping curve is to be used (see above), then curve.Evaluate() the remapped noise value [0,1]
@@ -112,6 +114,10 @@ public partial class PCGTerrain : MonoBehaviour
         float width = (float)_width;
         float height = (float)_height;
 
+        // Use 1/(res-1) so the last column/row hits exactly +1.0 in normalized space
+        float stepX = 1f / (width - 1f);
+        float stepY = 1f / (height - 1f);
+
         //Debug.Log($"width: {width} height: {height}");
 
         var row = new float[_width];
@@ -127,18 +133,25 @@ public partial class PCGTerrain : MonoBehaviour
 
                 float noise = 0f;
 
-
                 noise = ImprovedPerlinNoise.Noise(
-                    (i / width + iOffset) * perlinScalar 
-                    , (j / height + jOffset) * perlinScalar 
-                    , kOffset * perlinScalar
-                    );
+                    (i * stepX + iOffset) * perlinScalar,
+                    (j * stepY + jOffset) * perlinScalar,
+                    kOffset * perlinScalar
+                );
 
 
                 //noise = Random.Range(0f, 1f);
 
-                // remap [-1, 1] to [0, 1]
-                noise = (noise + 1f) / 2f;
+                if(useAbsVal)
+                {
+                    noise = Mathf.Abs(noise);
+                }
+                else
+                {
+                    // remap [-1, 1] to [0, 1]
+                    noise = (noise + 1f) / 2f;
+                }
+
 
 
                 float val = 0f;
@@ -340,7 +353,9 @@ public partial class PCGTerrain : MonoBehaviour
                     ApplyPerlinNoise(ref perlinMat,
                         parentXOffset + Config.XOffset, parentYOffset + Config.YOffset, parentZOffset + Config.ZOffset,
                         Config.PerlinScalar,
-                        Config.MaxValue, Config.GenNoiseType == PCGGenNoiseType.PerlinNoiseWithMappingCurve,
+                        Config.MaxValue,
+                        Config.UseAbsVal,
+                        Config.GenNoiseType == PCGGenNoiseType.PerlinNoiseWithMappingCurve,
                         Config.GenNoiseCurve, Config.Complement);
                 }
             }
@@ -493,7 +508,7 @@ public partial class PCGTerrain : MonoBehaviour
                                 //hDat[j * w + i] = Random.Range(0f, 1f);//(i + j)/(w*h);
 
                                 // stay 1D array but with 2D mapping
-                                var index = j * h + i;
+                                var index = j * w + i;
                                 var parentVal = hDat[index];
 
                                 parentVal = mapParent(parentVal);
@@ -534,7 +549,7 @@ public partial class PCGTerrain : MonoBehaviour
                         for (int i = 0; i < w; ++i)
                         {
                             // stay 1D array but with 2D mapping
-                            var index = j * h + i;
+                            var index = j * w + i;
 
                             //hDat[index] = Config.ProcessParentCurve.Evaluate(hDat[index]);
                             hDat[index] = mapCurveParent(hDat[index]);
@@ -632,6 +647,64 @@ public partial class PCGTerrain : MonoBehaviour
 
     }
 
+
+    // Ensures mats and intermediate buffers match the given heightmap resolution
+    void EnsureBuffersForResolution(int res)
+    {
+        if (mat == null || mat.size(0) != res)
+        {
+            if (mat != null) mat.Dispose();
+            mat = new Mat(res, res, cvType);
+
+            if (perlinMat != null) { perlinMat.Dispose(); perlinMat = null; }
+            if (parentMat != null) { parentMat.Dispose(); parentMat = null; }
+            if (temp != null) { temp.Dispose(); temp = null; }
+        }
+        if (perlinMat == null) perlinMat = mat.clone();
+        if (temp == null) temp = mat.clone();
+        if (parentMat == null) parentMat = mat.clone();
+    }
+
+
+    // Generate this node's heightfield into 'target' Terrain, adding world-tile offsets
+    public void GenerateHeightsForTerrain(Terrain target, float addXOffset, float addYOffset, float addZOffset, bool deferLOD = false)
+    {
+        if (target == null) return;
+
+        int res = target.terrainData.heightmapResolution;
+
+        EnsureBuffersForResolution(res);
+        mat.setTo(zeroScalar);
+
+        // Force a pass and validate when driving from runtime
+        bool updated = Process(in mat, addXOffset, addYOffset, addZOffset, ascendentUpdated: true, doValidation: true);
+        if (!updated) return;
+
+#if USE_OPENCV
+        if (heights1d == null || heights1d.Length != res * res)
+            heights1d = new float[res * res];
+        if (heights == null || heights.GetLength(0) != res || heights.GetLength(1) != res)
+            heights = new float[res, res];
+
+        mat.get(0, 0, heights1d);
+        System.Buffer.BlockCopy(heights1d, 0, heights, 0, heights1d.Length * sizeof(float));
+        if (deferLOD)
+            target.terrainData.SetHeightsDelayLOD(0, 0, heights);
+        else
+            target.terrainData.SetHeights(0, 0, heights);
+#else
+        if (heights == null || heights.GetLength(0) != res || heights.GetLength(1) != res)
+            heights = new float[res, res];
+        mat.get(heights);
+        if (deferLOD)
+            target.terrainData.SetHeightsDelayLOD(0, 0, heights);
+        else
+            target.terrainData.SetHeights(0, 0, heights);
+#endif
+    }
+    
+
+
     void SetupTerrain()
     {
 
@@ -692,43 +765,16 @@ public partial class PCGTerrain : MonoBehaviour
 
     }
 
-    private void RootUpdate()
+    public void RootUpdate()
     {
-        //Debug.Log("Root update!");
-
         SetupTerrain();
 
-
-        if (terrain != null && heights != null)
+        if (terrain != null)
         {
-
-            mat.setTo(zeroScalar);
-
-
-            if (Process(in mat))
-            {
-
-                //float[] heights1d = new float[mat.total() * mat.channels()];
-
-#if USE_OPENCV
-
-                mat.get(0, 0, heights1d);
-
-                Debug.Assert(heights.GetLength(0) * heights.GetLength(1) == heights1d.Length, "array size mismatch");
-
-                // Unfortunately terrainData wants a 2d array, but OpenCV can only output 1D
-                System.Buffer.BlockCopy(heights1d, 0, heights, 0, heights1d.Length * sizeof(float));
-#else
-                mat.get(heights);
-#endif
-                terrain.terrainData.SetHeights(0, 0, heights);
-            }
-
+            // Origin tile uses zero additive offsets
+            GenerateHeightsForTerrain(terrain, 0f, 0f, 0f);
         }
-
     }
-
-
 
 
     [System.Serializable]
@@ -772,6 +818,8 @@ public partial class PCGTerrain : MonoBehaviour
 
         [Range(0f, 100f)]
         public float PerlinScalar = 0.0013f;
+
+        public bool UseAbsVal = false;
 
         public PCGGenNoiseType GenNoiseType = PCGGenNoiseType.PerlinNoise;
 
@@ -819,6 +867,7 @@ public partial class PCGTerrain : MonoBehaviour
             c.ZOffset = ZOffset;
             c.MaxValue = MaxValue;
             c.PerlinScalar = PerlinScalar;
+            c.UseAbsVal = UseAbsVal;
             c.ProcessParentVariables = new List<float>(ProcessParentVariables);
             c.GenNoiseType = GenNoiseType;
             c.ProcessParentType = ProcessParentType;
@@ -870,6 +919,7 @@ public partial class PCGTerrain : MonoBehaviour
             if (!c.ZOffset.Equals(ZOffset)) return false;
             if (!c.MaxValue.Equals(MaxValue)) return false;
             if (!c.PerlinScalar.Equals(PerlinScalar)) return false;
+            if (!c.UseAbsVal.Equals(UseAbsVal)) return false;
             if (!c.ProcessParentVariables.SequenceEqual(ProcessParentVariables)) return false;
             if (!c.GenNoiseType.Equals(GenNoiseType)) return false;
             if (!c.ProcessParentType.Equals(ProcessParentType)) return false;
@@ -934,4 +984,4 @@ public partial class PCGTerrain : MonoBehaviour
 
 
 
-#endif
+//#endif

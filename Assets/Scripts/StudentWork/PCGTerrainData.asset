@@ -25,6 +25,7 @@ MonoBehaviour:
     ZOffset: 0
     MaxValue: 0
     PerlinScalar: 0
+    UseAbsVal: 0
     GenNoiseType: 0
     ProcessParentType: 0
     CombineType: 0
