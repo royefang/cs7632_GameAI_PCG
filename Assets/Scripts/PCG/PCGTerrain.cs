@@ -813,11 +813,11 @@ public partial class PCGTerrain : MonoBehaviour
         public float ZOffset = 0f;
 
         [Range(0f, 1f)]
-        public float MaxValue = 0.3f;
+        public float MaxValue = 0.0f;
 
 
         [Range(0f, 100f)]
-        public float PerlinScalar = 0.0013f;
+        public float PerlinScalar = 0.0f;
 
         public bool UseAbsVal = false;
 

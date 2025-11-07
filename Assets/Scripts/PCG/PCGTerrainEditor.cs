@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using UnityEngine;
 
 using UnityEditor;
+using UnityEditor.SceneManagement;
 
 
 [CustomEditor(typeof(PCGTerrain))]
@@ -30,29 +31,20 @@ public class PCGTerrainEditor : Editor
 
     public override void OnInspectorGUI()
     {
-        //Debug.Log("OnInspectorGUI");
+        // Use the inspector-provided target rather than Selection.activeGameObject
+        PCGTerrain pcg = (PCGTerrain)target;
 
-            //Debug.Log("Startup!");
-
-        var obj = Selection.activeGameObject;
-        //Debug.Log($"inspector obj: {obj.name}");
-        PCGTerrain pcg = obj.GetComponent<PCGTerrain>();
-
-        if (pcg != null)
+        if (pcg != null && !pcg.Equals(currTerrain))
         {
-            if (!pcg.Equals(currTerrain))
-            {
-                currTerrain = pcg;
-                //Debug.Log("GOT PCG");
-                //pcg.DoDeserializationFromScriptableObject();
-            }
-        }
-        else
-        {
-            Debug.LogError("PCGTerrain is NULL!");
+            currTerrain = pcg;
+            //Debug.Log("GOT PCG");
+            //pcg.DoDeserializationFromScriptableObject();
         }
 
+        // Ensure serialized properties are synced before/after drawing the inspector
+        serializedObject.Update();
         DrawDefaultInspector();
+        serializedObject.ApplyModifiedProperties();
 
         GUILayout.Space(20f);
         GUILayout.Label("Loading/Saving");
@@ -60,11 +52,21 @@ public class PCGTerrainEditor : Editor
 
         if (pcg != null && pcg.IsRoot && GUILayout.Button("Load from ScriptableObject"))
         {
-            pcg.RecursiveDelete(true, false);
-            pcg.RecursiveLoad();
-            pcg.SetDirty();
-            //pcg.NotifyNeedUpdate();
+            bool confirm = EditorUtility.DisplayDialog(
+                "Load from ScriptableObject",
+                "This will replace the current PCG subtree in the scene with the configuration stored in the selected ScriptableObject. Unsaved scene edits to this subtree will be lost. Continue?",
+                "Load",
+                "Cancel"
+            );
 
+            if (confirm)
+            {
+                pcg.RecursiveDelete(true, false);
+                pcg.RecursiveLoad();
+                pcg.SetDirty();
+                EditorSceneManager.MarkSceneDirty(pcg.gameObject.scene);
+                //pcg.NotifyNeedUpdate();
+            }
         }
 
         if (pcg != null && pcg.IsRoot && GUILayout.Button("Save to ScriptableObject"))
@@ -109,6 +111,7 @@ public class PCGTerrainEditor : Editor
 
             //Debug.Log($"Just added child and size is: {pcg.Config.PCGConfigChildren.Count}");
 
+            EditorSceneManager.MarkSceneDirty(pcg.gameObject.scene);
             Selection.activeGameObject = newPCG.gameObject;
         }
 
@@ -127,6 +130,7 @@ public class PCGTerrainEditor : Editor
                 Selection.activeGameObject = null;
                 pcg.RecursiveDelete(false, true);
                 SaveHelper(pcg.ConfigSerializableObject);
+                EditorSceneManager.MarkSceneDirty(pcg.gameObject.scene);
             };
 
             window.ShowModalUtility();

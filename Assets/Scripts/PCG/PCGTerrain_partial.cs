@@ -3,6 +3,11 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+#if UNITY_EDITOR
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine.SceneManagement;
+#endif
 
 public partial class PCGTerrain
 {
@@ -60,6 +65,45 @@ public partial class PCGTerrain
 
 
 
+    
+#if UNITY_EDITOR
+    // Register a scene-saving hook that mirrors PCG roots back into their ScriptableObjects
+    [InitializeOnLoadMethod]
+    private static void PCG_RegisterSceneSavingHook()
+    {
+        // Ensure we don't double-subscribe on domain reload
+        EditorSceneManager.sceneSaving -= PCG_OnSceneSaving;
+        EditorSceneManager.sceneSaving += PCG_OnSceneSaving;
+    }
+
+    private static void PCG_OnSceneSaving(Scene scene, string path)
+    {
+        if (Application.isPlaying) return;
+
+        // Serialize each PCGTerrain root in the scene being saved
+        var all = Object.FindObjectsOfType<PCGTerrain>();
+        var touched = new HashSet<Object>();
+
+        foreach (var pcg in all)
+        {
+            if (!pcg.IsRoot) continue;
+            if (pcg.gameObject.scene != scene) continue;
+            if (pcg.ConfigSerializableObject == null) continue;
+
+            try
+            {
+                pcg.RecursiveSerialize(pcg.ConfigSerializableObject);
+                EditorUtility.SetDirty(pcg.ConfigSerializableObject);
+                touched.Add(pcg.ConfigSerializableObject);
+            }
+            catch (System.Exception ex)
+            {
+                Debug.LogError($"PCG SO autosave failed for {pcg.name}: {ex.Message}");
+            }
+        }
+        // Unity will persist dirty assets as part of the current save.
+    }
+#endif
 
 
     public void DoDeserializationFromScriptableObject()
@@ -172,20 +216,43 @@ public partial class PCGTerrain
 
         if (IsRoot)
         {
-            //Debug.Log("ROOT");
+            // Ensure we have a local config object
             if (this.Config == null)
                 this.Config = new PCGTerrainConfig();
 
+            // If the SO has no nodes, initialize a fresh default root entry
             if (ConfigSerializableObject.Config.Count <= 0)
             {
-                this.guid = new StringyGuid();
+                // Create a brand-new default root config and bind it to this scene root
+                this.Config = new PCGTerrainConfig();
+                this.Config.guid = new StringyGuid();
+                if (this.Config.PCGConfigChildren == null)
+                    this.Config.PCGConfigChildren = new List<StringyGuid>();
+                else
+                    this.Config.PCGConfigChildren.Clear();
+                if (string.IsNullOrEmpty(this.Config.Name))
+                    this.Config.Name = "PCG_ROOT";
 
-                Debug.LogWarning("The assigned ScriptableObject does not contain any nodes. You can save to add the current node");
+                // Reset scene-side bookkeeping
+                this.guid = this.Config.guid;
+                this.name = this.Config.Name;
+                PCGChildren = new List<PCGTerrain>();
+                localDirty = true; // force a regenerate on next pass
 
+                // Overwrite the SO with this single default root entry
+                ConfigSerializableObject.Config.Clear();
+                ConfigSerializableObject.Config.Add(this.Config.DeepCopy());
+
+                Debug.LogWarning("Assigned ScriptableObject was empty. Initialized a new default root node in the asset, replaced the SO contents, and rebound the scene root.");
+
+                // No children to load in this case
                 return;
             }
             else
+            {
+                // Bind this root to the first entry in the SO
                 this.guid = ConfigSerializableObject.Config[0].guid;
+            }
         }
 
         DoDeserializationFromScriptableObject();
